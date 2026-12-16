@@ -39,16 +39,29 @@ There are three ways to trigger a build:
 The pipeline pulls three secrets from the Jenkins credential store:
 
 - `litterbox-url` -- Base URL of the LitterBox scanning service
-- `mythic-url` -- Base URL of the Mythic C2 server
-- `mythic-api-token` -- API token for Mythic payload download
+- `mythic-url` -- Base URL of the Mythic C2 server (nginx edge, e.g. `https://10.5.99.6:7443`)
+- `mythic-api-token` -- API token for Mythic payload download. On Mythic v4 this must be a scoped token (`mtk_...`) carrying `file.read`, and the token's identity must be a member of the operation that owns the payload -- token scopes never override operation membership. On v3.4 any valid API token works.
 
 Artifacts are written to `/payloads/${BUILD_TAG}`.
+
+### Repo Layout
+
+Each loader build repo (`offensive-tooling/loader-*`) is created by `pipeline/setup.sh` with the complete loader directory at `loaders/<loader-name>/` -- `build.sh`, `loader.yml`, and all sources together. The pipeline operates exclusively inside that directory: it reads the Docker image and agent label from `loaders/<name>/loader.yml`, copies the encrypted shellcode into the loader directory, and runs `build.sh` there. Anything outside `loaders/<name>/` (Jenkinsfile, `build-profiles.yml`, `pipeline/tools/`) is pipeline infrastructure, not build input.
+
+### First-Run Parameterization
+
+Jenkins registers a declarative pipeline's parameters only after the first run executes the `parameters {}` block. Before that, `buildWithParameters` returns HTTP 400 and Daedalus falls back to a non-parameterized `build` -- parameters are dropped, and the Fetch Mythic Payload stage is silently skipped. If a job was just created or its config was updated, trigger one build to parameterize it (or expect the first Daedalus-triggered build to run with defaults) before relying on parameter passing.
 
 ### Stages
 
 **1. Checkout** -- Checks out the SCM source on a `linux-generic` node, stashes everything as `source`. Resolves the loader directory from the `LANGUAGE` parameter or the job name pattern `loader-<name>`. Validates that the resolved directory contains `build.sh` and `loader.yml`. In Calypso standalone mode, loader directory validation is skipped since no custom loader is used.
 
-**2. Fetch Mythic Payload** -- Conditional: runs only when `MYTHIC_PAYLOAD_UUID` is provided. Downloads the raw shellcode binary from the Mythic API to `shellcode/payload.bin` and stashes it.
+**2. Fetch Mythic Payload** -- Conditional: runs when `SHELLCODE_SOURCE` starts with `mythic:` or `MYTHIC_PAYLOAD_UUID` is provided. Downloads the raw shellcode binary to `shellcode/payload.bin` and stashes it. The download supports both Mythic generations:
+
+1. **Primary (v3.4 and v4):** `GET ${MYTHIC_URL}/direct/download/<uuid>` with an `Authorization: Bearer <token>` header. On v4 this is the required path (the route is scope-gated by `file.read`); on v3.4 the route is unauthenticated and the extra header is ignored.
+2. **Fallback (v3.4 only):** `GET ${MYTHIC_URL}/api/v1.4/payloads/download/<uuid>` with the legacy `apitoken: <token>` header. This route was removed in v4.
+
+If both methods fail, the build fails with the HTTP code from the last attempt.
 
 **3. Encrypt Shellcode** -- Conditional: skipped when `CALYPSO_MODE` is `standalone` (Calypso handles shellcode encryption directly). Otherwise, runs on the `maas-builder-c` Docker image. Generates a random 32-byte XOR key and uses Shellcrypt to produce encrypted shellcode in four formats: C header (`.h`), Go source (`.go`), Rust source (`.rs`), and C# source (`.cs`). If no shellcode file exists, it writes a single `0xCC` byte as a placeholder. Stashes the result as `encrypted-shellcode`.
 

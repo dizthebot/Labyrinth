@@ -154,9 +154,13 @@ Daedalus registers seven eventing workflows with Mythic. These are triggered fro
 
 | Workflow | Trigger | Description |
 |----------|---------|-------------|
-| Auto Build | `payload_build_finish` | Fires on new payload creation. Triggers a CI build, polls for completion, downloads the artifact, scans it via LitterBox, and tags the payload in Mythic. |
+| Auto Build | `payload_build_finish` | Fires on new payload creation. Resolves the payload UUID from the trigger event, triggers a CI build, polls for completion, downloads the artifact, scans it via LitterBox, and tags the payload in Mythic. |
 | Build and Scan | Manual | Full pipeline: trigger build, poll, download, upload to Mythic, scan via LitterBox, tag results. |
 | Manual Build | Manual | Trigger a CI build and poll for completion. No scanning. |
+| Scan Payload | Manual | Submit an existing Mythic payload to LitterBox for scanning. |
+| Check Build Status | Manual | Check the current status of a CI/CD build. |
+| Download Artifact | Manual | Download a build artifact and upload it to Mythic. |
+| Get Verdict | Manual | Retrieve LitterBox scan results and Daedalus build tags for a payload. |
 
 All three build workflows (Auto Build, Build and Scan, Manual Build) expose `CALYPSO_MODE` and `PACKER_PRESET` in their environment blocks alongside the existing `PACKER_FLAGS`. Set `CALYPSO_MODE` to `pack` or `standalone`, and `PACKER_PRESET` to a named preset (`none`, `fast`, `stealth`, `stealth-obfuscated`, `evasive`, `evasive-drip`, `minimal`). The preset is resolved to flags by the Jenkinsfile. If `PACKER_FLAGS` is set, it overrides the preset.
 
@@ -168,10 +172,24 @@ environment:
     CALYPSO_MODE: standalone
     PACKER_PRESET: evasive-drip
 ```
-| Scan Payload | Manual | Submit an existing Mythic payload to LitterBox for scanning. |
-| Check Build Status | Manual | Check the current status of a CI/CD build. |
-| Download Artifact | Manual | Download a build artifact and upload it to Mythic. |
-| Get Verdict | Manual | Retrieve LitterBox scan results and Daedalus build tags for a payload. |
+
+### Mythic Token Model (v3.4 and v4)
+
+The workflows' `mythic_api_token` input is resolved differently per Mythic version:
+
+- **Mythic v4** (`Mythic-v4.0.0` branch): each workflow step declares its API token input in the v4 object form, and Mythic mints a short-lived scoped token per step under the operation's active bot identity. No long-lived token is stored in the container. The scopes are the minimum each function needs:
+
+| Workflow | Scopes |
+|----------|--------|
+| Auto Build / Build and Scan / Download Artifact | `payload.read`, `file.read`, `file.write`, `tag.read`, `tag.write` |
+| Manual Build | `payload.read`, `file.read`, `tag.read`, `tag.write` |
+| Scan Payload | `payload.read`, `file.read`, `eventing.write` (the sphinx scan method invokes the Sphinx container via GraphQL) |
+| Get Verdict | `payload.read`, `tag.read` |
+| Check Build Status | none (no Mythic calls) |
+
+Token scopes never override operation membership: the identity behind a token must be a member of the operation that owns the payload. On v4 a failed or stale token yields `Authentication hook unauthorized this request` (`access-denied`) from the GraphQL auth hook.
+
+- **Mythic v3.4** (`main` branch): workflows use the legacy `mythic.apitoken` token shorthand and the v3 route set (`/api/v1.4/` prefixed webhook routes).
 
 ---
 
