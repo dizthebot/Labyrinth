@@ -672,25 +672,21 @@ for repo_path in "${!REPOS[@]}"; do
         cp "${SCRIPT_DIR}/build-profiles.yml" build-profiles.yml
     fi
 
-    # Source layout + example loaders
+    # Source layout: the Jenkinsfile operates exclusively under
+    # loaders/<name>/ (build.sh, loader.yml, and sources together), so copy
+    # the whole loader directory there - not a flattened root layout.
     mkdir -p shellcode
     LOADER_DIR="${SCRIPT_DIR}/../loaders/${repo}"
-    if [[ "$lang" == "go-garble" ]]; then
-        cp "$LOADER_DIR/go.mod" . 2>/dev/null || true
-        cp -r "$LOADER_DIR"/cmd . 2>/dev/null || true
-        cp -r "$LOADER_DIR"/internal . 2>/dev/null || true
-    elif [[ "$lang" == "rust" ]]; then
-        cp "$LOADER_DIR/Cargo.toml" . 2>/dev/null || true
-        cp -r "$LOADER_DIR"/.cargo . 2>/dev/null || true
-        mkdir -p src
-        cp -r "$LOADER_DIR"/src/* src/ 2>/dev/null || true
-    elif [[ -d "$LOADER_DIR/src" ]]; then
-        mkdir -p src
-        cp -r "$LOADER_DIR"/src/* src/ 2>/dev/null || true
+    if [[ -d "$LOADER_DIR" ]]; then
+        mkdir -p "loaders/${repo}"
+        cp -r "$LOADER_DIR"/. "loaders/${repo}/"
     else
-        mkdir -p src
-        [[ -f src/.gitkeep ]] || touch src/.gitkeep
+        mkdir -p "loaders/${repo}"
+        [[ -f "loaders/${repo}/.gitkeep" ]] || touch "loaders/${repo}/.gitkeep"
     fi
+    # Drop stale root-level copies from older setup runs that flattened
+    # sources into the repo root; the pipeline never looks there.
+    rm -rf src cmd internal .cargo go.mod Cargo.toml
     [[ -f shellcode/.gitkeep ]] || touch shellcode/.gitkeep
 
     git add -A
@@ -745,10 +741,26 @@ if [[ -z "$CRUMB" ]]; then
 fi
 
 jenkins_post() {
-    curl -sk -u "${JENKINS_USER}:${JENKINS_PASS}" \
+    local out code
+    out=$(curl -sk -u "${JENKINS_USER}:${JENKINS_PASS}" \
         -b "$JENKINS_COOKIE_JAR" \
         -H "Jenkins-Crumb: ${CRUMB}" \
-        "$@"
+        -w "\nJENKINS_HTTP_CODE:%{http_code}" \
+        "$@")
+    code="${out##*JENKINS_HTTP_CODE:}"
+    if [[ "$code" == "403" ]]; then
+        # Jenkins crumbs are session-bound; on a long setup the session
+        # can lapse between the crumb fetch and the last writes. A 403
+        # never mutated state, so mint a fresh session+crumb and retry.
+        CRUMB=$(jenkins_crumb)
+        out=$(curl -sk -u "${JENKINS_USER}:${JENKINS_PASS}" \
+            -b "$JENKINS_COOKIE_JAR" \
+            -H "Jenkins-Crumb: ${CRUMB}" \
+            -w "\nJENKINS_HTTP_CODE:%{http_code}" \
+            "$@")
+        code="${out##*JENKINS_HTTP_CODE:}"
+    fi
+    printf '%s' "$code"
 }
 
 create_jenkins_job() {
@@ -785,7 +797,7 @@ create_jenkins_job() {
       </userRemoteConfigs>
       <branches>
         <hudson.plugins.git.BranchSpec>
-          <name>**</name>
+          <name>*/main</name>
         </hudson.plugins.git.BranchSpec>
       </branches>
       <extensions>
@@ -806,11 +818,24 @@ JOBXML
         -H "Content-Type: application/xml" \
         -d "${config_xml}")
 
-    case "$http_code" in
-        200) echo "  created '${job_name}'" ;;
-        400) echo "  job '${job_name}' already exists" ;;
-        *)   echo "  WARNING: job '${job_name}' returned HTTP ${http_code}" ;;
-    esac
+    # Existing jobs keep their old config on a re-run (createItem 400 does
+    # not update), so push the corrected config to keep deployments in sync
+    # with this script (e.g. the branch-spec fix from ** to */main).
+    if [[ "$http_code" == "400" ]]; then
+        http_code=$(jenkins_post -s -o /dev/null -w "%{http_code}" \
+            -X POST "${JENKINS_URL}/job/${job_name}/config.xml" \
+            -H "Content-Type: application/xml" \
+            -d "${config_xml}")
+        case "$http_code" in
+            200) echo "  updated existing '${job_name}'" ;;
+            *)   echo "  WARNING: updating '${job_name}' returned HTTP ${http_code}" ;;
+        esac
+    else
+        case "$http_code" in
+            200) echo "  created '${job_name}'" ;;
+            *)   echo "  WARNING: job '${job_name}' returned HTTP ${http_code}" ;;
+        esac
+    fi
 }
 
 for repo_path in "${!REPOS[@]}"; do

@@ -233,9 +233,9 @@ GRAPHQL
 )
 
     local result
-    result=$(curl -sf -k -X POST "${MYTHIC_URL}/graphql/" \
+    result=$(curl -sf -k -X POST "${MYTHIC_URL}/graphql" \
         -H "Content-Type: application/json" \
-        -H "apitoken: ${MYTHIC_API_TOKEN}" \
+        -H "apitoken: ${MYTHIC_API_TOKEN}" -H "Authorization: Bearer ${MYTHIC_API_TOKEN}" \
         -d "$query" 2>/dev/null || echo '{"data":{"callback":[]}}')
 
     local stale_callbacks
@@ -258,9 +258,9 @@ GRAPHQL
 }
 GRAPHQL
 )
-            curl -sf -k -X POST "${MYTHIC_URL}/graphql/" \
+            curl -sf -k -X POST "${MYTHIC_URL}/graphql" \
                 -H "Content-Type: application/json" \
-                -H "apitoken: ${MYTHIC_API_TOKEN}" \
+                -H "apitoken: ${MYTHIC_API_TOKEN}" -H "Authorization: Bearer ${MYTHIC_API_TOKEN}" \
                 -d "$mutation" >/dev/null 2>&1 || true
             DELETED_COUNT=$((DELETED_COUNT + 1))
         fi

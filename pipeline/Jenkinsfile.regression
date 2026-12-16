@@ -36,10 +36,22 @@ pipeline {
             steps {
                 sh """
                     mkdir -p shellcode
-                    curl -k -H "apitoken: \${MYTHIC_API_TOKEN}" \\
-                        "\${MYTHIC_URL}/api/v1.4/payloads/download/${params.SHELLCODE_SOURCE}" \\
-                        -o shellcode/payload.bin
-                """
+                    # v4: Bearer + /direct/download; v3.4 ignores the extra header
+                    HTTP_CODE=\$(curl -sk -w '%{http_code}' \\
+                        -H "Authorization: Bearer \${MYTHIC_API_TOKEN}" \\
+                        "\${MYTHIC_URL}/direct/download/${params.SHELLCODE_SOURCE.replaceFirst(/^mythic:/, '')}" \\
+                        -o shellcode/payload.bin)
+                    if [ "\$HTTP_CODE" -ne 200 ] || [ ! -s shellcode/payload.bin ]; then
+                        HTTP_CODE=\$(curl -sk -w '%{http_code}' \\
+                            -H "apitoken: \${MYTHIC_API_TOKEN}" \\
+                            "\${MYTHIC_URL}/api/v1.4/payloads/download/${params.SHELLCODE_SOURCE.replaceFirst(/^mythic:/, '')}" \\
+                            -o shellcode/payload.bin)
+                        if [ "\$HTTP_CODE" -ne 200 ] || [ ! -s shellcode/payload.bin ]; then
+                            echo "[-] ERROR: payload download failed (HTTP \$HTTP_CODE)"
+                            exit 1
+                        fi
+                    fi
+                    """
                 stash includes: 'shellcode/**', name: 'shellcode'
             }
         }

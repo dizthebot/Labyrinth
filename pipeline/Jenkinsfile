@@ -105,18 +105,24 @@ pipeline {
                     mkdir -p shellcode
 
                     echo "[*] Fetching payload ${env.RESOLVED_PAYLOAD_UUID} from Mythic..."
+                    # v4: /direct/download needs Bearer auth (file.read scope);
+                    # v3.4: same route is unauthenticated, the extra header is ignored.
                     HTTP_CODE=\$(curl -sk -w '%{http_code}' \\
+                        -H "Authorization: Bearer \${MYTHIC_API_TOKEN}" \\
                         "\${MYTHIC_URL}/direct/download/${env.RESOLVED_PAYLOAD_UUID}" \\
                         -o shellcode/payload.bin)
 
                     if [ "\$HTTP_CODE" -ne 200 ] || [ ! -s shellcode/payload.bin ]; then
-                        echo "[!] Direct download failed (HTTP \$HTTP_CODE), trying API endpoint..."
+                        echo "[!] Direct download failed (HTTP \$HTTP_CODE), trying v3.4 API endpoint..."
+                        # v3.4: authenticated payload download endpoint
                         HTTP_CODE=\$(curl -sk -w '%{http_code}' \\
                             -H "apitoken: \${MYTHIC_API_TOKEN}" \\
                             "\${MYTHIC_URL}/api/v1.4/payloads/download/${env.RESOLVED_PAYLOAD_UUID}" \\
                             -o shellcode/payload.bin)
                         if [ "\$HTTP_CODE" -ne 200 ] || [ ! -s shellcode/payload.bin ]; then
                             echo "[-] ERROR: Both download methods failed (HTTP \$HTTP_CODE)"
+                            echo "    Mythic v4 needs a scoped token (file.read) whose identity is a"
+                            echo "    member of the operation that owns the payload."
                             exit 1
                         fi
                         echo "[+] Downloaded via API endpoint"
