@@ -763,8 +763,193 @@ jenkins_post() {
     printf '%s' "$code"
 }
 
+# Parameter definitions baked into the job config so buildWithParameters
+# works from the moment the job exists. Without these, the parameters only
+# register after the first pipeline run executes its parameters {} block -
+# and pushing config.xml to an existing job (the update path below) wipes
+# the auto-registered ones, so the first Daedalus trigger after a setup
+# re-run hits HTTP 400 and falls back to a non-parameterized build.
+
+LOADER_PARAMS_XML=$(cat <<PARAMS
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.StringParameterDefinition>
+          <name>LANGUAGE</name>
+          <description>Loader directory name under loaders/ (e.g. loader-c-mingw). Auto-detected from job name if empty.</description>
+          <defaultValue></defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.ChoiceParameterDefinition>
+          <name>OUTPUT_FORMAT</name>
+          <description>Output format</description>
+          <choices class="java.util.Arrays\$ArrayList">
+            <a class="string-array">
+              <string>exe</string>
+              <string>dll</string>
+              <string>shellcode</string>
+            </a>
+          </choices>
+        </hudson.model.ChoiceParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>OBFUSCATION</name>
+          <description>Obfuscation profile (none, ollvm-cff, ollvm-bcf-cff, ollvm-full, ollvm-heavy, garble-literals, string-encrypt, calypso)</description>
+          <defaultValue>none</defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>CALYPSO_MODE</name>
+          <description>Calypso mode: pack (loader-in-loader) or standalone (single loader). Only applies when OBFUSCATION is calypso.</description>
+          <defaultValue>pack</defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>PACKER_PRESET</name>
+          <description>Named packer preset from build-profiles.yml (e.g. stealth, evasive, evasive-drip, minimal). Resolved to flags at build time. Ignored if PACKER_FLAGS is set.</description>
+          <defaultValue></defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>PACKER_FLAGS</name>
+          <description>Raw Calypso packer flags. Overrides PACKER_PRESET if both are set.</description>
+          <defaultValue></defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>SHELLCODE_PATH</name>
+          <description>Path to shellcode binary (relative to repo)</description>
+          <defaultValue></defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>MYTHIC_PAYLOAD_UUID</name>
+          <description>Mythic payload UUID to fetch shellcode from</description>
+          <defaultValue></defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>SHELLCODE_SOURCE</name>
+          <description>Daedalus shellcode source ref (mythic:&lt;uuid&gt;)</description>
+          <defaultValue></defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>LITTERBOX_SCAN</name>
+          <description>Submit to LitterBox after build</description>
+          <defaultValue>true</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.ChoiceParameterDefinition>
+          <name>SCAN_TYPE</name>
+          <description>LitterBox scan profile</description>
+          <choices class="java.util.Arrays\$ArrayList">
+            <a class="string-array">
+              <string>all</string>
+              <string>static</string>
+              <string>dynamic</string>
+              <string>edr</string>
+            </a>
+          </choices>
+        </hudson.model.ChoiceParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>PE_SANITISE</name>
+          <description>Strip PE metadata post-build</description>
+          <defaultValue>true</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>SIGNING_PROFILE</name>
+          <description>Code signing profile: microsoft, google, intel, custom, none</description>
+          <defaultValue>none</defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.ChoiceParameterDefinition>
+          <name>TARGET_ARCH</name>
+          <description>Target architecture</description>
+          <choices class="java.util.Arrays\$ArrayList">
+            <a class="string-array">
+              <string>amd64</string>
+              <string>arm64</string>
+            </a>
+          </choices>
+        </hudson.model.ChoiceParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>OPERATOR_ID</name>
+          <description>Operator callsign for deconfliction tagging</description>
+          <defaultValue></defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>CAMPAIGN_TAG</name>
+          <description>Campaign identifier for deconfliction tagging</description>
+          <defaultValue></defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+PARAMS
+)
+
+TOOLING_PARAMS_XML=$(cat <<PARAMS
+    <hudson.model.ParametersDefinitionProperty>
+      <parameterDefinitions>
+        <hudson.model.StringParameterDefinition>
+          <name>REPO_URL</name>
+          <description>Git clone URL of the tool repo</description>
+          <defaultValue></defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.PasswordParameterDefinition>
+          <name>REPO_TOKEN</name>
+          <description>Access token for private repos (HTTP basic auth)</description>
+          <defaultValue></defaultValue>
+        </hudson.model.PasswordParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>REF</name>
+          <description>Branch or tag to checkout</description>
+          <defaultValue>main</defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>SOURCE_PATH</name>
+          <description>Subdirectory or file to compile (empty = repo root)</description>
+          <defaultValue></defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>LANGUAGE</name>
+          <description>Build language: csharp, go, rust, c-mingw, cpp-mingw, nim</description>
+          <defaultValue>csharp</defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>OUTPUT_FORMAT</name>
+          <description>Output format: exe, dll, bin, shellcode, svc</description>
+          <defaultValue>exe</defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>OBFUSCATION</name>
+          <description>Obfuscation level: none, basic, full, garble, calypso</description>
+          <defaultValue>none</defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>PACKER_FLAGS</name>
+          <description>Calypso packer flags</description>
+          <defaultValue></defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.StringParameterDefinition>
+          <name>SIGNING_PROFILE</name>
+          <description>Code signing profile: microsoft, google, intel, custom, none</description>
+          <defaultValue>none</defaultValue>
+          <trim>true</trim>
+        </hudson.model.StringParameterDefinition>
+      </parameterDefinitions>
+    </hudson.model.ParametersDefinitionProperty>
+PARAMS
+)
+
 create_jenkins_job() {
-    local job_name="$1" org="$2" repo="$3"
+    local job_name="$1" org="$2" repo="$3" params_xml="${4:-}"
 
     local config_xml
     config_xml=$(cat <<JOBXML
@@ -774,6 +959,7 @@ create_jenkins_job() {
   <description>Daedalus/Labyrinth build pipeline for ${org}/${repo}</description>
   <keepDependencies>false</keepDependencies>
   <properties>
+${params_xml}
     <org.jenkinsci.plugins.workflow.job.properties.PipelineTriggersJobProperty>
       <triggers>
         <org.jenkinsci.plugins.gwt.GenericTrigger plugin="generic-webhook-trigger">
@@ -842,7 +1028,7 @@ for repo_path in "${!REPOS[@]}"; do
     IFS='/' read -r org repo <<< "${repo_path}"
     [[ "$org" == "configs" ]] && continue
 
-    create_jenkins_job "$repo" "$org" "$repo"
+    create_jenkins_job "$repo" "$org" "$repo" "$LOADER_PARAMS_XML"
 done
 
 # --------------------------------------------------------------------------
@@ -1218,7 +1404,7 @@ TOOLING_WORKFLOW
 fi
 
 # Create Jenkins job for the shared tooling pipeline
-create_jenkins_job "daedalus-tooling-build" "offensive-tooling" "daedalus-tooling-build"
+create_jenkins_job "daedalus-tooling-build" "offensive-tooling" "daedalus-tooling-build" "$TOOLING_PARAMS_XML"
 
 # --------------------------------------------------------------------------
 # Summary

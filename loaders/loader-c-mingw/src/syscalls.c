@@ -43,7 +43,7 @@ syscall_entry_t sc_NtMapViewOfSection;
 static PVOID get_ntdll_base(void) {
     PPEB peb;
 #if defined(__GNUC__) || defined(__clang__)
-    __asm__ volatile ("mov %0, gs:[0x60]" : "=r"(peb));
+    __asm__ volatile ("movq %%gs:0x60, %0" : "=r"(peb));
 #else
     peb = (PPEB)__readgsqword(0x60);
 #endif

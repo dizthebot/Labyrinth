@@ -25,7 +25,7 @@
  * Set to 0 to resolve NT functions with GetProcAddress
  * (direct ntdll calls).
  */
-#define USE_INDIRECT_SYSCALLS 1
+#define USE_INDIRECT_SYSCALLS 0
 
 /* --- Payload decryption ---
  * XOR key length in bytes for shellcode decryption.

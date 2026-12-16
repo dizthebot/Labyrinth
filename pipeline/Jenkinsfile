@@ -74,6 +74,19 @@ pipeline {
                         env.LOADER_DIR = loaderDir
                         // Strip "loader-" prefix for backwards compat (Daedalus, archive paths)
                         env.EFFECTIVE_LANG = loaderDir.replaceFirst(/^loader-/, '')
+
+                        // Read the loader manifest here, in node context, so the
+                        // Build stage's agent block can interpolate plain env vars.
+                        // A readYaml inside a lazy agent closure evaluates outside
+                        // any node (no FilePath workspace) and throws
+                        // MissingContextVariableException when the stage provisions.
+                        def manifest = readYaml file: "loaders/${loaderDir}/loader.yml"
+                        env.LOADER_IMAGE = manifest.docker_image
+                        env.LOADER_LABEL = manifest.agent_label
+                        env.LOADER_ARGS = (manifest.volumes ?: []).collect { "-v ${it}" }.join(' ')
+                        env.LOADER_SHELLCODE_DEST = manifest.shellcode_dest
+                        env.LOADER_SHELLCODE_FORMAT = manifest.shellcode_format
+
                         echo "Loader: ${loaderDir} (lang: ${env.EFFECTIVE_LANG})"
                     }
                 }
@@ -206,9 +219,13 @@ pipeline {
             }
             agent {
                 docker {
-                    image "${-> readYaml(file: "loaders/${env.LOADER_DIR}/loader.yml").docker_image}"
-                    label "${-> readYaml(file: "loaders/${env.LOADER_DIR}/loader.yml").agent_label}"
-                    args "${-> readYaml(file: "loaders/${env.LOADER_DIR}/loader.yml").volumes?.collect { '-v ' + it }?.join(' ') ?: ''}"
+                    // Plain env interpolation - the manifest was read in the
+                    // Checkout stage. Lazy readYaml closures here evaluate
+                    // outside node context and fail with
+                    // MissingContextVariableException.
+                    image "${env.LOADER_IMAGE}"
+                    label "${env.LOADER_LABEL}"
+                    args "${env.LOADER_ARGS}"
                 }
             }
             steps {
